@@ -24,18 +24,29 @@ def build_context(
     """
     max_tokens = max_tokens or settings.max_context_tokens
 
-    # Sort: reranked first (by score), then graph-expanded
-    scored = [c for c in chunks if c.get("rerank_score", 0) > -1]
+    # Primary results first, ranked by rerank score (raw cross-encoder logits can be
+    # negative, so never use a score threshold), falling back to the RRF score when
+    # the reranker was bypassed. Graph-expanded neighbours come after.
     expanded = [c for c in chunks if c.get("source") == "graph_expansion"]
-    scored.sort(key=lambda x: x.get("rerank_score", 0), reverse=True)
+    primary = [c for c in chunks if c.get("source") != "graph_expansion"]
+    primary.sort(
+        key=lambda x: x.get("rerank_score", x.get("rrf_score", 0.0)),
+        reverse=True,
+    )
 
-    ordered = scored + expanded
+    ordered = primary + expanded
 
-    # Deduplicate by content hash
+    # Deduplicate identical chunks. The key includes location, so two different
+    # files that merely start with the same 200 chars (license header, imports)
+    # are no longer collapsed into one.
     seen_content = set()
     unique = []
     for c in ordered:
-        content_key = c.get("content", "")[:200]
+        meta = c.get("metadata", {})
+        content_key = (
+            meta.get("file_path", ""), meta.get("start_line"), meta.get("end_line"),
+            c.get("content", ""),
+        )
         if content_key not in seen_content:
             seen_content.add(content_key)
             unique.append(c)
@@ -59,8 +70,16 @@ def build_context(
         header = f"--- [{file_path}:{start_line}-{end_line}] ({chunk_type}: {name}) ---"
         section = f"{header}\n{content}\n"
 
-        if current_chars + len(section) > char_limit:
-            break
+        remaining = char_limit - current_chars
+        if len(section) > remaining:
+            # Nothing fit yet (first chunk larger than the whole budget): truncate it
+            # rather than send the LLM an empty context. Otherwise skip this chunk
+            # and keep trying smaller ones instead of stopping at the first overflow.
+            if not used_chunks and remaining > len(header) + 80:
+                body = content[: remaining - len(header) - 40]
+                section = f"{header}\n{body}\n... [truncated]\n"
+            else:
+                continue
 
         context_parts.append(section)
         used_chunks.append(chunk)

@@ -31,6 +31,10 @@ SKIP_DIRS = {
 # Max file size to process (500 KB)
 MAX_FILE_SIZE = 500_000
 
+# Archive limits (zip-bomb protection)
+MAX_ZIP_ENTRIES = 20_000
+MAX_ZIP_UNCOMPRESSED = 500_000_000  # 500 MB
+
 
 def clone_github_repo(github_url: str) -> tuple[str, Path]:
     """Clone a public GitHub repo and return (repo_id, repo_path)."""
@@ -38,8 +42,35 @@ def clone_github_repo(github_url: str) -> tuple[str, Path]:
     repo_name = github_url.rstrip("/").split("/")[-1].replace(".git", "")
     dest = settings.repos_path / f"{repo_id}_{repo_name}"
     log.info(f"Cloning {github_url} → {dest}")
-    GitRepo.clone_from(github_url, str(dest), depth=1)  # shallow clone for speed
+    try:
+        GitRepo.clone_from(github_url, str(dest), depth=1)  # shallow clone for speed
+    except Exception:
+        shutil.rmtree(dest, ignore_errors=True)  # don't leave partial clones behind
+        raise
     return repo_id, dest
+
+
+class UnsafeArchiveError(ValueError):
+    """Raised when an uploaded archive is oversized or tries to escape its folder."""
+
+
+def _check_zip_safety(zf: zipfile.ZipFile, dest: Path) -> None:
+    """Reject zip bombs and path-traversal / symlink entries before extracting."""
+    infos = zf.infolist()
+    if len(infos) > MAX_ZIP_ENTRIES:
+        raise UnsafeArchiveError(f"Archive has too many entries (max {MAX_ZIP_ENTRIES})")
+    if sum(i.file_size for i in infos) > MAX_ZIP_UNCOMPRESSED:
+        raise UnsafeArchiveError(
+            f"Archive is too large when extracted (max {MAX_ZIP_UNCOMPRESSED // 1_000_000} MB)"
+        )
+    root = dest.resolve()
+    for info in infos:
+        # Unix symlink entries have mode 0o120000 in the high 16 bits.
+        if (info.external_attr >> 16) & 0o170000 == 0o120000:
+            raise UnsafeArchiveError(f"Archive contains a symlink: {info.filename}")
+        target = (dest / info.filename).resolve()
+        if target != root and root not in target.parents:
+            raise UnsafeArchiveError(f"Archive entry escapes target folder: {info.filename}")
 
 
 def extract_zip(zip_path: Path) -> tuple[str, Path]:
@@ -47,8 +78,13 @@ def extract_zip(zip_path: Path) -> tuple[str, Path]:
     repo_id = str(uuid.uuid4())[:8]
     dest = settings.repos_path / repo_id
     dest.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        zf.extractall(dest)
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            _check_zip_safety(zf, dest)
+            zf.extractall(dest)
+    except Exception:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
     # If ZIP contains a single top-level folder, use that as root
     children = list(dest.iterdir())
     if len(children) == 1 and children[0].is_dir():
@@ -64,21 +100,24 @@ def extract_zip(zip_path: Path) -> tuple[str, Path]:
 async def save_upload(file_content: bytes, filename: str) -> tuple[str, Path]:
     """Save uploaded ZIP bytes to temp, extract, and return repo path."""
     tmp = Path(tempfile.mkdtemp(dir=str(settings.repos_path)))
-    zip_path = tmp / filename
-    zip_path.write_bytes(file_content)
-    repo_id, repo_path = extract_zip(zip_path)
-    shutil.rmtree(tmp, ignore_errors=True)
-    return repo_id, repo_path
+    try:
+        zip_path = tmp / "upload.zip"  # never trust the client-supplied filename on disk
+        zip_path.write_bytes(file_content)
+        return extract_zip(zip_path)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def collect_files(repo_path: Path) -> list[Path]:
     """Walk the repo and collect processable source files."""
     files = []
     for f in repo_path.rglob("*"):
-        if f.is_dir():
+        # Skip directories and symlinks (a symlink could point outside the repo)
+        if f.is_dir() or f.is_symlink():
             continue
-        # Skip ignored directories
-        if any(skip in f.parts for skip in SKIP_DIRS):
+        # Skip ignored directories (judged relative to the repo root, so a repo
+        # that merely lives under e.g. ".../build/..." isn't skipped entirely)
+        if any(skip in f.relative_to(repo_path).parts[:-1] for skip in SKIP_DIRS):
             continue
         if f.suffix.lower() not in SUPPORTED_EXTENSIONS:
             continue

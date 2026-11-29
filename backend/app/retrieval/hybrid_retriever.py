@@ -1,7 +1,5 @@
 """Hybrid retriever: BM25 + PyTorch Vector search with Reciprocal Rank Fusion."""
 from __future__ import annotations
-import torch
-import torch.nn.functional as F
 import numpy as np
 from rank_bm25 import BM25Okapi
 
@@ -13,12 +11,19 @@ from app.utils.logger import get_logger
 log = get_logger(__name__)
 
 
+class RepoNotIndexedError(LookupError):
+    """Raised when a query targets a repo that has no index on disk."""
+
+
 def hybrid_retrieve(
     query: str,
     repo_id: str,
     top_k: int | None = None,
     alpha: float | None = None,
 ) -> list[dict]:
+    if load_vector_store(repo_id) is None and load_bm25(repo_id) is None:
+        raise RepoNotIndexedError(f"Repository '{repo_id}' has not been indexed")
+
     top_k = top_k or settings.retrieval_top_k
     alpha = alpha if alpha is not None else settings.hybrid_alpha
     candidate_k = top_k * 3
@@ -55,21 +60,27 @@ def hybrid_retrieve(
 
 def _vector_search(query: str, repo_id: str, top_k: int) -> list[dict]:
     """Semantic search via PyTorch Cosine Similarity."""
+    import torch  # lazy: keeps app import / BM25-only paths free of the torch dependency
+    import torch.nn.functional as F
+
     data = load_vector_store(repo_id)
     if data is None:
         log.warning(f"Vector store not found for {repo_id}")
         return []
 
-    # Get query embedding
-    query_emb = torch.tensor([embed_query(query)])  # [1, D]
-    doc_embs = torch.tensor(data["embeddings"])     # [N, D]
-
-    if len(doc_embs) == 0:
+    if len(data["embeddings"]) == 0:
         return []
 
+    # Build (and cache on the in-memory store) the normalised document matrix once,
+    # instead of re-tensorising every embedding on every query.
+    doc_embs = data.get("_emb_tensor")
+    if doc_embs is None:
+        doc_embs = F.normalize(torch.tensor(data["embeddings"]), p=2, dim=1)
+        data["_emb_tensor"] = doc_embs
+
+    query_emb = F.normalize(torch.tensor([embed_query(query)]), p=2, dim=1)  # [1, D]
+
     # Cosine similarity
-    query_emb = F.normalize(query_emb, p=2, dim=1)
-    doc_embs = F.normalize(doc_embs, p=2, dim=1)
     sims = torch.mm(query_emb, doc_embs.transpose(0, 1))[0]  # [N]
 
     # Get top-K
@@ -134,6 +145,10 @@ def _reciprocal_rank_fusion(
         cid = result["chunk_id"]
         if cid not in fused:
             fused[cid] = {**result, "rrf_score": 0, "bm25_rank": -1, "vector_rank": rank}
+        else:
+            # Vector metadata is the complete record (parent_class, signature, ...);
+            # prefer it over the slimmer BM25 copy (older indexes lack those keys).
+            fused[cid]["metadata"] = {**fused[cid]["metadata"], **result["metadata"]}
         fused[cid]["rrf_score"] += alpha / (k + rank)
         fused[cid]["vector_rank"] = rank
 

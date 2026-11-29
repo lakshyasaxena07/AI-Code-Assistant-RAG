@@ -49,13 +49,18 @@ with st.sidebar:
                 try:
                     res = requests.post(
                         f"{BACKEND_URL}/api/ingest/github",
-                        json={"github_url": github_url}
+                        json={"github_url": github_url},
+                        timeout=900,  # cloning + embedding a big repo can take minutes
                     )
                     if res.status_code == 200:
                         st.success("Successfully ingested!")
                         fetch_repos()
                     else:
-                        st.error(f"Error: {res.text}")
+                        try:
+                            detail = res.json().get("detail", res.text)
+                        except ValueError:
+                            detail = res.text
+                        st.error(f"Error: {detail}")
                 except requests.exceptions.ConnectionError:
                     st.error(f"Cannot connect to backend at {BACKEND_URL}. Please ensure the backend is running.")
                 except Exception as e:

@@ -87,6 +87,8 @@ async def _openai_stream(user_prompt: str, history: list[dict] | None = None) ->
         stream=True,
     )
     async for chunk in stream:
+        if not chunk.choices:  # e.g. trailing usage-only chunk
+            continue
         delta = chunk.choices[0].delta
         if delta.content:
             yield delta.content
@@ -99,9 +101,9 @@ async def _anthropic_generate(user_prompt: str, history: list[dict] | None = Non
         model=settings.llm_model,
         max_tokens=4096,
         system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": user_prompt}],
+        messages=[*(history or []), {"role": "user", "content": user_prompt}],
     )
-    return response.content[0].text
+    return "".join(b.text for b in response.content if getattr(b, "type", "text") == "text")
 
 
 async def _anthropic_stream(user_prompt: str, history: list[dict] | None = None) -> AsyncGenerator[str, None]:
@@ -111,7 +113,7 @@ async def _anthropic_stream(user_prompt: str, history: list[dict] | None = None)
         model=settings.llm_model,
         max_tokens=4096,
         system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": user_prompt}],
+        messages=[*(history or []), {"role": "user", "content": user_prompt}],
     ) as stream:
         async for text in stream.text_stream:
             yield text
@@ -623,7 +625,7 @@ async def _groq_generate(user_prompt: str, history: list[dict] | None = None) ->
         temperature=0.1,
         max_tokens=4096,
     )
-    return response.choices[0].message.content
+    return response.choices[0].message.content or ""
 
 
 async def _groq_stream(user_prompt: str, history: list[dict] | None = None) -> AsyncGenerator[str, None]:
@@ -645,6 +647,8 @@ async def _groq_stream(user_prompt: str, history: list[dict] | None = None) -> A
         stream=True,
     )
     async for chunk in stream:
+        if not chunk.choices:  # e.g. trailing usage-only chunk
+            continue
         delta = chunk.choices[0].delta
         if delta.content:
             yield delta.content

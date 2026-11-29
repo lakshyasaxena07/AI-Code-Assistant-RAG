@@ -4,17 +4,24 @@ import json
 import time
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from starlette.concurrency import run_in_threadpool
 
 from app.models.schemas import QueryRequest, QueryResponse, RetrievalInfo, RetrievedChunk
 from app.retrieval.query_analyzer import classify_intent, rewrite_query, get_intent_config
-from app.retrieval.hybrid_retriever import hybrid_retrieve
+from app.config import settings
+from app.retrieval.hybrid_retriever import hybrid_retrieve, RepoNotIndexedError
 from app.retrieval.reranker import rerank
 from app.retrieval.graph_retriever import graph_expand
 from app.retrieval.context_builder import build_context
-from app.generation.llm_client import generate_response, generate_response_stream, LLMError
+from app.generation.llm_client import (
+    LLMError, generate_response, generate_response_stream, sanitize_error_message,
+)
 from app.generation.memory import get_or_create_conversation
 from app.generation.guard import verify_response
 from app.utils.logger import get_logger
+from app.utils.validation import is_valid_repo_id
+
+MAX_QUESTION_CHARS = 4000
 
 log = get_logger(__name__)
 router = APIRouter(prefix="/api/query", tags=["query"])
@@ -30,6 +37,8 @@ async def query(request: QueryRequest):
             conversation_id=request.conversation_id,
         )
         return result
+    except RepoNotIndexedError as e:
+        raise HTTPException(404, detail={"error_code": "repo_not_found", "message": str(e)})
     except LLMError as e:
         status_code = e.status_code or 500
         if e.error_code == "auth_error":
@@ -57,107 +66,145 @@ async def query_stream(websocket: WebSocket):
     Client sends: {"repo_id": "...", "question": "...", "conversation_id": "..."}
     Server streams: {"type": "token", "data": "..."} for each token
                     {"type": "retrieval_info", "data": {...}} with retrieval metadata
-                    {"type": "done"} when complete
+                    {"type": "done", "data": {...}} when complete
+                    {"type": "error", "data": "...", "error_code": "...", "retry_after": float|null}
+    A failed request sends an error message but keeps the socket open.
     """
     await websocket.accept()
     try:
         while True:
-            data = await websocket.receive_text()
-            request = json.loads(data)
-
-            repo_id = request.get("repo_id", "")
-            question = request.get("question", "")
-            conversation_id = request.get("conversation_id")
-
-            if not repo_id or not question:
-                await websocket.send_json({"type": "error", "data": "Missing repo_id or question"})
+            try:
+                request = json.loads(await websocket.receive_text())
+                if not isinstance(request, dict):
+                    raise ValueError("request must be a JSON object")
+            except (ValueError, TypeError):
+                # Malformed input used to kill the whole connection.
+                await websocket.send_json({
+                    "type": "error", "data": "Invalid request: expected a JSON object",
+                    "error_code": "bad_request", "retry_after": None,
+                })
                 continue
-
-            # Execute retrieval pipeline
-            start = time.time()
-            conversation = get_or_create_conversation(conversation_id)
-            context_summary = conversation.get_context_summary()
-            history = conversation.get_history()
-
-            intent = classify_intent(question)
-            intent_config = get_intent_config(intent)
-            rewritten = rewrite_query(question, intent, context_summary)
-
-            top_k = int(15 * intent_config["top_k_multiplier"])
-            candidates = hybrid_retrieve(rewritten, repo_id, top_k=top_k)
-
-            reranked = rerank(question, candidates)
-
-            hops = intent_config["graph_hops"]
-            expanded = graph_expand(reranked, repo_id, hops=hops)
-
-            context, used_chunks = build_context(expanded)
-
-            retrieval_ms = (time.time() - start) * 1000
-
-            # Send retrieval info
-            retrieval_info = _build_retrieval_info(
-                question, rewritten, intent,
-                len(candidates), len(candidates), len(reranked),
-                retrieval_ms, used_chunks,
-            )
-            await websocket.send_json({
-                "type": "retrieval_info",
-                "data": retrieval_info.model_dump(),
-            })
-
-            # Stream LLM response
-            full_response = ""
-            async for token in generate_response_stream(question, context, intent, history):
-                full_response += token
-                await websocket.send_json({"type": "token", "data": token})
-
-            # Verify response
-            verification = verify_response(full_response, used_chunks)
-
-            # Update conversation memory
-            referenced_files = list({
-                c.get("metadata", {}).get("file_path", "")
-                for c in used_chunks
-            })
-            conversation.add_turn("user", question)
-            conversation.add_turn("assistant", full_response[:500], referenced_files)
-
-            total_response_ms = (time.time() - start) * 1000
-            log.info(f"[TIMING] Total response time for query: {total_response_ms:.1f}ms ({total_response_ms/1000:.2f}s)")
-            await websocket.send_json({
-                "type": "done",
-                "data": {
-                    "conversation_id": conversation.conversation_id,
-                    "verification": verification,
-                    "total_ms": total_response_ms,
-                },
-            })
-
+            try:
+                await _handle_stream_request(websocket, request)
+            except WebSocketDisconnect:
+                raise
+            except RepoNotIndexedError as e:
+                await websocket.send_json({
+                    "type": "error", "data": str(e),
+                    "error_code": "repo_not_found", "retry_after": None,
+                })
+            except LLMError as e:
+                log.error(f"LLM error [{e.error_code}]: {e.message}")
+                await websocket.send_json({
+                    "type": "error",
+                    "data": e.message,
+                    "error_code": e.error_code,
+                    "status_code": e.status_code,
+                    "retry_after": e.retry_after,
+                })
+            except Exception as e:
+                log.exception("Query failed")
+                await websocket.send_json({
+                    "type": "error",
+                    "data": sanitize_error_message(str(e)) or "Internal error",
+                    "error_code": "internal_error",
+                    "retry_after": None,
+                })
     except WebSocketDisconnect:
         log.info("WebSocket client disconnected")
-    except LLMError as e:
-        log.error(f"LLM streaming error [{e.error_code}] (status={e.status_code}): {e.message}")
-        try:
-            await websocket.send_json({
-                "type": "error",
-                "error_code": e.error_code,
-                "status_code": e.status_code,
-                "retry_after": e.retry_after,
-                "data": e.message,
-            })
-        except Exception:
-            pass
     except Exception as e:
         log.error(f"WebSocket error: {e}")
-        try:
-            await websocket.send_json({
-                "type": "error",
-                "error_code": "internal_error",
-                "data": str(e),
-            })
-        except Exception:
-            pass
+
+
+def _retrieve_context(repo_id: str, question: str, conversation) -> dict:
+    """Shared retrieval half of the pipeline (intent → rewrite → retrieve → rerank
+    → graph expand → context). Blocking/CPU-bound: call it via run_in_threadpool.
+
+    Used by both the HTTP and the WebSocket endpoint so they cannot drift apart.
+    """
+    start = time.time()
+    context_summary = conversation.get_context_summary()
+    history = conversation.get_history()
+
+    intent = classify_intent(question)
+    intent_config = get_intent_config(intent)
+    rewritten = rewrite_query(question, intent, context_summary)
+
+    top_k = max(1, int(settings.retrieval_top_k * intent_config["top_k_multiplier"]))
+    candidates = hybrid_retrieve(rewritten, repo_id, top_k=top_k)
+    reranked = rerank(question, candidates)
+    expanded = graph_expand(reranked, repo_id, hops=intent_config["graph_hops"])
+    context, used_chunks = build_context(expanded)
+
+    retrieval_ms = (time.time() - start) * 1000
+    retrieval_info = _build_retrieval_info(
+        question, rewritten, intent,
+        sum(1 for c in candidates if c.get("bm25_rank", -1) >= 0),
+        sum(1 for c in candidates if c.get("vector_rank", -1) >= 0),
+        len(reranked), retrieval_ms, used_chunks,
+    )
+    return {
+        "intent": intent,
+        "history": history,
+        "context": context,
+        "used_chunks": used_chunks,
+        "retrieval_info": retrieval_info,
+    }
+
+
+def _record_turn(conversation, question: str, answer: str, used_chunks: list[dict]) -> None:
+    referenced_files = sorted({
+        c.get("metadata", {}).get("file_path", "") for c in used_chunks
+    } - {""})
+    conversation.add_turn("user", question)
+    conversation.add_turn("assistant", answer[:500], referenced_files)
+
+
+async def _handle_stream_request(websocket: WebSocket, request: dict) -> None:
+    repo_id = request.get("repo_id", "")
+    question = request.get("question", "")
+    conversation_id = request.get("conversation_id")
+
+    if not isinstance(question, str) or not question.strip() or not is_valid_repo_id(repo_id):
+        await websocket.send_json({
+            "type": "error", "data": "Missing or invalid repo_id or question",
+            "error_code": "bad_request", "retry_after": None,
+        })
+        return
+    if len(question) > MAX_QUESTION_CHARS:
+        await websocket.send_json({
+            "type": "error", "data": f"Question too long (max {MAX_QUESTION_CHARS} characters)",
+            "error_code": "bad_request", "retry_after": None,
+        })
+        return
+    if conversation_id is not None and not (isinstance(conversation_id, str) and len(conversation_id) <= 64):
+        conversation_id = None
+
+    conversation = get_or_create_conversation(conversation_id)
+    # Retrieval is blocking (embedding, BM25, cross-encoder): keep it off the event loop.
+    r = await run_in_threadpool(_retrieve_context, repo_id, question, conversation)
+
+    await websocket.send_json({
+        "type": "retrieval_info",
+        "data": r["retrieval_info"].model_dump(),
+    })
+
+    parts: list[str] = []
+    async for token in generate_response_stream(question, r["context"], r["intent"], r["history"]):
+        parts.append(token)
+        await websocket.send_json({"type": "token", "data": token})
+    full_response = "".join(parts)
+
+    verification = verify_response(full_response, r["used_chunks"])
+    _record_turn(conversation, question, full_response, r["used_chunks"])
+
+    await websocket.send_json({
+        "type": "done",
+        "data": {
+            "conversation_id": conversation.conversation_id,
+            "verification": verification,
+        },
+    })
 
 
 async def _execute_pipeline(
@@ -165,59 +212,18 @@ async def _execute_pipeline(
     question: str,
     conversation_id: str | None = None,
 ) -> QueryResponse:
-    """Execute the full RAG pipeline."""
-    start = time.time()
-
+    """Execute the full RAG pipeline (non-streaming)."""
     conversation = get_or_create_conversation(conversation_id)
-    context_summary = conversation.get_context_summary()
-    history = conversation.get_history()
+    r = await run_in_threadpool(_retrieve_context, repo_id, question, conversation)
 
-    # 1. Classify intent
-    intent = classify_intent(question)
-    intent_config = get_intent_config(intent)
+    answer = await generate_response(question, r["context"], r["intent"], r["history"])
 
-    # 2. Rewrite query
-    rewritten = rewrite_query(question, intent, context_summary)
-
-    # 3. Hybrid retrieval
-    top_k = int(15 * intent_config["top_k_multiplier"])
-    candidates = hybrid_retrieve(rewritten, repo_id, top_k=top_k)
-
-    # 4. Rerank
-    reranked = rerank(question, candidates)
-
-    # 5. Graph expansion
-    hops = intent_config["graph_hops"]
-    expanded = graph_expand(reranked, repo_id, hops=hops)
-
-    # 6. Build context
-    context, used_chunks = build_context(expanded)
-
-    retrieval_ms = (time.time() - start) * 1000
-
-    # 7. Generate response
-    answer = await generate_response(question, context, intent, history)
-
-    # 8. Verify
-    verify_response(answer, used_chunks)
-
-    # 9. Update conversation
-    referenced_files = list({
-        c.get("metadata", {}).get("file_path", "")
-        for c in used_chunks
-    })
-    conversation.add_turn("user", question)
-    conversation.add_turn("assistant", answer[:500], referenced_files)
-
-    retrieval_info = _build_retrieval_info(
-        question, rewritten, intent,
-        len(candidates), len(candidates), len(reranked),
-        retrieval_ms, used_chunks,
-    )
+    verify_response(answer, r["used_chunks"])
+    _record_turn(conversation, question, answer, r["used_chunks"])
 
     return QueryResponse(
         answer=answer,
-        retrieval_info=retrieval_info,
+        retrieval_info=r["retrieval_info"],
         conversation_id=conversation.conversation_id,
     )
 

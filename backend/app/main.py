@@ -1,6 +1,7 @@
 """FastAPI application entry point."""
 from __future__ import annotations
-import json
+import asyncio
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,10 +14,24 @@ from app.utils.logger import get_logger
 
 log = get_logger(__name__)
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Preload the embedding model so the first query has no cold-start delay."""
+    try:
+        from app.ingestion.embedder import get_embedding_model
+        log.info("Preloading embedding model on startup...")
+        await asyncio.to_thread(get_embedding_model)
+        log.info("Embedding model preloaded successfully.")
+    except Exception as e:
+        log.warning(f"Model startup preload deferred: {e}")
+    yield
+
+
 app = FastAPI(
     title="AI Codebase Intelligence Assistant",
     description="Advanced RAG-powered code analysis, debugging, and architecture reasoning engine",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 # CORS
@@ -32,18 +47,6 @@ app.add_middleware(
 app.include_router(ingest_router)
 app.include_router(query_router)
 app.include_router(repo_router)
-
-
-@app.on_event("startup")
-async def startup_warmup():
-    """Preload embedding model at server startup to eliminate first-query cold start delay."""
-    try:
-        from app.ingestion.embedder import get_embedding_model
-        log.info("Preloading embedding model on startup...")
-        get_embedding_model()
-        log.info("Embedding model preloaded successfully.")
-    except Exception as e:
-        log.warning(f"Model startup preload deferred: {e}")
 
 
 @app.get("/")
