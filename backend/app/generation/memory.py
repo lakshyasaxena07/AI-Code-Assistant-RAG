@@ -7,8 +7,13 @@ follow-up queries to be self-contained.
 "what about the other function?" → "explain the refresh_token function in auth/jwt.py"
 """
 from __future__ import annotations
+from collections import OrderedDict
 from dataclasses import dataclass, field
+import threading
 import uuid
+
+MAX_CONVERSATIONS = 500
+MAX_TURNS_PER_CONVERSATION = 40
 
 
 @dataclass
@@ -29,6 +34,9 @@ class Conversation:
                                            referenced_files=files or []))
         if files:
             self.referenced_files.update(files)
+        # Bound per-conversation growth; only recent turns are ever read.
+        if len(self.turns) > MAX_TURNS_PER_CONVERSATION:
+            del self.turns[: len(self.turns) - MAX_TURNS_PER_CONVERSATION]
 
     def get_history(self, max_turns: int = 5) -> list[dict]:
         """Return full history in OpenAI message format for the LLM."""
@@ -56,14 +64,20 @@ class Conversation:
         return context
 
 
-# In-memory conversation store (SQLite in production)
-_conversations: dict[str, Conversation] = {}
+# In-memory conversation store (SQLite in production). LRU-bounded so a long
+# running server (or a client inventing conversation ids) can't grow it forever.
+_conversations: "OrderedDict[str, Conversation]" = OrderedDict()
+_lock = threading.Lock()
 
 
 def get_or_create_conversation(conversation_id: str | None = None) -> Conversation:
-    if conversation_id and conversation_id in _conversations:
-        return _conversations[conversation_id]
+    with _lock:
+        if conversation_id and conversation_id in _conversations:
+            _conversations.move_to_end(conversation_id)
+            return _conversations[conversation_id]
 
-    conv = Conversation(conversation_id=conversation_id or str(uuid.uuid4()))
-    _conversations[conv.conversation_id] = conv
-    return conv
+        conv = Conversation(conversation_id=conversation_id or str(uuid.uuid4()))
+        _conversations[conv.conversation_id] = conv
+        while len(_conversations) > MAX_CONVERSATIONS:
+            _conversations.popitem(last=False)
+        return conv

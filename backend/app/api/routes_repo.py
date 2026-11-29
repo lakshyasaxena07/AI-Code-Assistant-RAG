@@ -12,6 +12,8 @@ from app.utils.logger import get_logger
 log = get_logger(__name__)
 router = APIRouter(prefix="/api/repo", tags=["repository"])
 
+MAX_FILE_BYTES = 2_000_000
+
 
 @router.get("/{repo_id}/info", response_model=RepoInfo)
 async def get_repo_info(repo_id: str):
@@ -23,6 +25,8 @@ async def get_repo_info(repo_id: str):
     repo = registry[repo_id]
     repo_path = Path(repo["repo_path"])
 
+    if not repo_path.is_dir():
+        raise HTTPException(404, "Repository files are no longer on disk")
     file_tree = _build_file_tree(repo_path, repo_path)
 
     return RepoInfo(
@@ -60,17 +64,21 @@ async def get_file_content(repo_id: str, path: str):
     repo_path = Path(registry[repo_id]["repo_path"])
     file_path = repo_path / path
 
-    if not file_path.exists() or not file_path.is_file():
-        raise HTTPException(404, "File not found")
-
-    # Security: ensure path doesn't escape repo directory
+    # Security: ensure path doesn't escape the repo directory. Checked *before*
+    # touching the filesystem so probing can't reveal which outside paths exist.
     try:
-        file_path.resolve().relative_to(repo_path.resolve())
-    except ValueError:
+        resolved = file_path.resolve()
+        resolved.relative_to(repo_path.resolve())
+    except (ValueError, OSError):
         raise HTTPException(403, "Access denied")
 
-    content = file_path.read_text(encoding="utf-8", errors="ignore")
-    return {"path": path, "content": content, "lines": content.count("\n") + 1}
+    if not resolved.is_file():
+        raise HTTPException(404, "File not found")
+    if resolved.stat().st_size > MAX_FILE_BYTES:
+        raise HTTPException(413, "File too large to display")
+
+    content = resolved.read_text(encoding="utf-8", errors="ignore")
+    return {"path": path, "content": content, "lines": content.count(chr(10)) + 1}
 
 
 def _build_file_tree(path: Path, root: Path) -> FileNode:
@@ -90,7 +98,7 @@ def _build_file_tree(path: Path, root: Path) -> FileNode:
             children = sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name))
             for child in children:
                 # Skip hidden dirs and common non-source dirs
-                if child.name.startswith(".") or child.name in (
+                if child.is_symlink() or child.name.startswith(".") or child.name in (
                     "node_modules", "__pycache__", "venv", ".venv",
                     "dist", "build", ".git",
                 ):

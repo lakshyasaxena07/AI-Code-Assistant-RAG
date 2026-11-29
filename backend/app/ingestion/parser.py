@@ -1,4 +1,9 @@
-"""AST-aware code parser using tree-sitter.
+"""AST-aware code parser.
+
+Python uses the stdlib ``ast`` module. Other languages use tree-sitter when
+``tree_sitter_languages`` is installed; otherwise the parser returns an empty
+result and the chunker falls back to overlapping line windows.
+
 
 Extracts functions, classes, methods, imports, and call sites from source files.
 This is the foundation of the chunking strategy — each AST node becomes a
@@ -45,6 +50,84 @@ def _try_import_tree_sitter():
         return None
 
 
+def _parse_python(source_code: str) -> dict | None:
+    """Parse Python with the stdlib ``ast`` module (no third-party deps).
+
+    Returns None on SyntaxError so the caller can fall back to window chunking.
+    """
+    import ast
+
+    try:
+        tree = ast.parse(source_code)
+    except (SyntaxError, ValueError):
+        return None
+
+    lines = source_code.splitlines()
+
+    def segment(node) -> tuple[str, int, int]:
+        start = node.lineno
+        if getattr(node, "decorator_list", None):
+            start = min(d.lineno for d in node.decorator_list)
+        end = node.end_lineno or node.lineno
+        return "\n".join(lines[start - 1:end]), start, end
+
+    def calls_in(node) -> list[str]:
+        found: list[str] = []
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call):
+                try:
+                    found.append(ast.unparse(sub.func))
+                except Exception:
+                    continue
+        # de-duplicate, keep order, cap to avoid noise
+        return list(dict.fromkeys(found))[:20]
+
+    def func_info(node, parent: str | None) -> dict:
+        content, start, end = segment(node)
+        sig_line = lines[node.lineno - 1].strip() if node.lineno <= len(lines) else node.name
+        return {
+            "name": node.name,
+            "content": content,
+            "start_line": start,
+            "end_line": end,
+            "docstring": ast.get_docstring(node),
+            "signature": sig_line,
+            "calls": calls_in(node),
+            "parent_class": parent,
+        }
+
+    result: dict = {
+        "functions": [],
+        "classes": [],
+        "imports": [],
+        "module_docstring": ast.get_docstring(tree),
+    }
+    func_types = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+    for node in tree.body:
+        if isinstance(node, func_types):
+            result["functions"].append(func_info(node, None))
+        elif isinstance(node, ast.ClassDef):
+            content, start, end = segment(node)
+            bases = ", ".join(ast.unparse(b) for b in node.bases)
+            methods = [
+                func_info(m, node.name) for m in node.body if isinstance(m, func_types)
+            ]
+            result["classes"].append({
+                "name": node.name,
+                "content": content,
+                "start_line": start,
+                "end_line": end,
+                "docstring": ast.get_docstring(node),
+                "signature": f"class {node.name}({bases})" if bases else f"class {node.name}",
+                "calls": calls_in(node),
+                "methods": methods,
+            })
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            result["imports"].append(ast.unparse(node))
+    return result
+
+
 def parse_file_ast(file_path: Path, source_code: str, language: str) -> dict:
     """Parse a source file into structured AST components.
 
@@ -52,6 +135,13 @@ def parse_file_ast(file_path: Path, source_code: str, language: str) -> dict:
     Each function/class entry includes: name, content, start_line, end_line,
     docstring, signature, calls, children (for classes).
     """
+    if language == "python":
+        parsed = _parse_python(source_code)
+        if parsed is not None:
+            return parsed
+        log.warning(f"Python parse failed for {file_path}, using window chunking")
+        return _fallback_parse(file_path, source_code, language)
+
     ts = _try_import_tree_sitter()
     if ts is None or not language:
         return _fallback_parse(file_path, source_code, language)

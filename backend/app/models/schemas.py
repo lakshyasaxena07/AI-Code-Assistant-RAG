@@ -1,11 +1,18 @@
 """Pydantic request/response schemas for the API layer."""
 from __future__ import annotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from app.utils.validation import validate_github_url, validate_repo_id
 
 
 # ── Ingestion ──────────────────────────────────────────────
 class IngestGitHubRequest(BaseModel):
     github_url: str = Field(..., description="Public GitHub repo URL")
+
+    @field_validator("github_url")
+    @classmethod
+    def _check_url(cls, v: str) -> str:
+        return validate_github_url(v)
 
 
 class IngestResponse(BaseModel):
@@ -20,8 +27,13 @@ class IngestResponse(BaseModel):
 # ── Query ──────────────────────────────────────────────────
 class QueryRequest(BaseModel):
     repo_id: str
-    question: str
-    conversation_id: str | None = None
+    question: str = Field(..., min_length=1, max_length=4000)
+    conversation_id: str | None = Field(default=None, max_length=64)
+
+    @field_validator("repo_id")
+    @classmethod
+    def _check_repo_id(cls, v: str) -> str:
+        return validate_repo_id(v)
 
 
 class RetrievedChunk(BaseModel):

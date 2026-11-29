@@ -6,21 +6,25 @@ file path) to improve retrieval quality by giving the model structural context.
 """
 from __future__ import annotations
 
-from sentence_transformers import SentenceTransformer
+from typing import TYPE_CHECKING
 
 from app.config import settings
 from app.models.chunk import CodeChunk
 from app.utils.logger import get_logger
 
+if TYPE_CHECKING:  # heavy import: only load the ML stack when a model is actually needed
+    from sentence_transformers import SentenceTransformer
+
 log = get_logger(__name__)
 
-_model: SentenceTransformer | None = None
+_model: "SentenceTransformer | None" = None
 
 
-def get_embedding_model() -> SentenceTransformer:
+def get_embedding_model() -> "SentenceTransformer":
     """Lazy-load the embedding model (heavy, only load once)."""
     global _model
     if _model is None:
+        from sentence_transformers import SentenceTransformer
         log.info(f"Loading embedding model: {settings.embedding_model}")
         _model = SentenceTransformer(
             settings.embedding_model,

@@ -76,7 +76,9 @@ def classify_intent(query: str) -> str:
 
     for intent, keywords in INTENT_KEYWORDS.items():
         for kw in keywords:
-            if kw in query_lower:
+            # Whole-word/phrase match: plain substring matching made "prefix" hit
+            # "fix" and "issues"/"classes" hit unrelated intents.
+            if re.search(r"(?<!\w)" + re.escape(kw) + r"(?!\w)", query_lower):
                 scores[intent] += 1
 
     best_intent = max(scores, key=scores.get)
@@ -103,6 +105,12 @@ def rewrite_query(query: str, intent: str, conversation_context: str = "") -> st
     # Add conversation context for follow-up queries
     if conversation_context:
         rewritten = f"{conversation_context} {rewritten}"
+
+    # Repeat exact identifiers once so BM25 weights them (they were extracted
+    # before but never used).
+    new_ids = [i for i in dict.fromkeys(identifiers)]
+    if new_ids:
+        rewritten = f"{rewritten} {' '.join(new_ids)}"
 
     # Intent-specific augmentation
     if intent == "debug":

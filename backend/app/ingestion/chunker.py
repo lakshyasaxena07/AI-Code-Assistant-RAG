@@ -67,32 +67,67 @@ def chunk_file(file_path: Path, repo_root: Path, repo_id: str) -> list[CodeChunk
             relative_path, language, source_code, parsed, repo_id
         ))
         
-        # FIX: If no semantic chunks (functions/classes) were found (e.g. parser failed or empty file),
-        # add the whole file content as a chunk to ensure RAG has access to it.
-        if len(chunks) <= 1: # Only contains module summary
-            chunks.append(CodeChunk(
-                content=source_code[:settings.max_chunk_tokens * 8],
-                file_path=relative_path,
-                language=language,
-                chunk_type="file_fallback",
-                name=file_path.name,
-                start_line=1,
-                end_line=source_code.count("\n") + 1,
-                repo_id=repo_id,
+        # No functions/classes found (unsupported language, syntax error, or
+        # script-style file): index the whole file as overlapping windows.
+        if len(chunks) <= 1:
+            chunks.extend(_window_chunks(
+                source_code, relative_path, language, file_path.name, repo_id,
+                chunk_type="code_block",
             ))
     else:
-        # Non-parseable file: treat as single chunk
-        chunks.append(CodeChunk(
-            content=source_code[:settings.max_chunk_tokens * 4],  # rough char limit
-            file_path=relative_path,
-            language=file_path.suffix.lstrip("."),
-            chunk_type="file",
-            name=file_path.name,
-            start_line=1,
-            end_line=source_code.count("\n") + 1,
-            repo_id=repo_id,
+        # Non-code file (markdown, config, ...): windowed so nothing is truncated.
+        chunks.extend(_window_chunks(
+            source_code, relative_path, file_path.suffix.lstrip("."),
+            file_path.name, repo_id, chunk_type="file",
         ))
 
+    return chunks
+
+
+def _window_chunks(
+    source_code: str,
+    file_path: str,
+    language: str,
+    base_name: str,
+    repo_id: str,
+    chunk_type: str,
+    overlap_lines: int = 8,
+) -> list[CodeChunk]:
+    """Split source into overlapping line windows of ~max_chunk_tokens tokens.
+
+    Uses ~4 chars/token. Windows break on line boundaries so line numbers in
+    citations stay accurate. Name is ``<file>#<n>`` (unique per file) for graph ids.
+    """
+    char_budget = settings.max_chunk_tokens * 4
+    lines = source_code.splitlines()
+    windows: list[tuple[int, int]] = []  # (start_idx, end_idx_exclusive)
+    i = 0
+    while i < len(lines):
+        size = 0
+        j = i
+        while j < len(lines) and (size + len(lines[j]) + 1 <= char_budget or j == i):
+            size += len(lines[j]) + 1
+            j += 1
+        windows.append((i, j))
+        if j >= len(lines):
+            break
+        i = max(j - overlap_lines, i + 1)
+
+    chunks = []
+    for n, (a, b) in enumerate(windows):
+        text = "\n".join(lines[a:b])
+        if not text.strip():
+            continue
+        chunks.append(CodeChunk(
+            content=text,
+            file_path=file_path,
+            language=language,
+            chunk_type=chunk_type,
+            name=base_name if len(windows) == 1 else f"{base_name}#{n + 1}",
+            start_line=a + 1,
+            end_line=b,
+            repo_id=repo_id,
+        ))
     return chunks
 
 

@@ -27,23 +27,31 @@ def graph_expand(
     existing_ids = {r["chunk_id"] for r in retrieved}
     chunk_to_graph = _map_chunks_to_graph_nodes(retrieved, graph)
 
-    neighbor_node_ids = set()
-    for graph_node_id in chunk_to_graph.values():
-        if graph_node_id not in graph:
-            continue
-        try:
-            for neighbor in graph.predecessors(graph_node_id):
-                neighbor_node_ids.add(neighbor)
-            for neighbor in graph.successors(graph_node_id):
-                neighbor_node_ids.add(neighbor)
-        except nx.NetworkXError:
-            continue
+    # Breadth-first walk over callers/callees up to `hops` away (previously the
+    # hop count was ignored and expansion was always a single hop).
+    seeds = {n for n in chunk_to_graph.values() if n in graph}
+    visited = set(seeds)
+    frontier = set(seeds)
+    for _ in range(hops):
+        next_frontier: set[str] = set()
+        for node in frontier:
+            for neighbor in (*graph.predecessors(node), *graph.successors(node)):
+                if neighbor not in visited:
+                    visited.add(neighbor)
+                    next_frontier.add(neighbor)
+        frontier = next_frontier
+        if not frontier:
+            break
+    neighbor_node_ids = visited - seeds
 
+    import time
+    t0_graph = time.perf_counter()
     expanded_chunks = _fetch_chunks_by_graph_ids(neighbor_node_ids, repo_id, existing_ids)
+    t_graph_ms = (time.perf_counter() - t0_graph) * 1000
 
     log.info(
-        f"Graph expansion: {len(chunk_to_graph)} seed nodes → "
-        f"{len(expanded_chunks)} neighbor chunks added"
+        f"[TIMING] Graph expansion ({len(chunk_to_graph)} seed nodes -> "
+        f"{len(expanded_chunks)} added) in {t_graph_ms:.1f}ms"
     )
 
     for c in expanded_chunks:

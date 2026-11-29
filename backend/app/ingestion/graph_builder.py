@@ -9,6 +9,7 @@ a function, we can pull in callers, callees, and related imports
 that pure vector search would miss.
 """
 from __future__ import annotations
+import os
 import pickle
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import networkx as nx
 from app.models.chunk import CodeChunk
 from app.config import settings
 from app.utils.logger import get_logger
+from app.utils.validation import is_valid_repo_id
 
 log = get_logger(__name__)
 
@@ -85,20 +87,40 @@ def build_code_graph(chunks: list[CodeChunk], repo_id: str) -> nx.DiGraph:
     return G
 
 
+_graph_cache: dict[str, nx.DiGraph] = {}
+
+
+def clear_graph_cache(repo_id: str | None = None):
+    """Clear in-memory cached graph."""
+    if repo_id:
+        _graph_cache.pop(repo_id, None)
+    else:
+        _graph_cache.clear()
+
+
 def save_graph(graph: nx.DiGraph, repo_id: str) -> Path:
-    """Persist graph to disk."""
+    """Persist graph to disk and update cache."""
+    _graph_cache[repo_id] = graph
     path = settings.graph_path / f"{repo_id}.gpickle"
-    with open(path, "wb") as f:
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as f:
         pickle.dump(graph, f)
+    os.replace(tmp, path)
     return path
 
 
 def load_graph(repo_id: str) -> nx.DiGraph | None:
-    """Load a persisted graph."""
+    """Load a persisted graph with in-memory caching."""
+    if not is_valid_repo_id(repo_id):
+        return None
+    if repo_id in _graph_cache:
+        return _graph_cache[repo_id]
     path = settings.graph_path / f"{repo_id}.gpickle"
     if path.exists():
         with open(path, "rb") as f:
-            return pickle.load(f)
+            graph = pickle.load(f)
+        _graph_cache[repo_id] = graph
+        return graph
     return None
 
 
