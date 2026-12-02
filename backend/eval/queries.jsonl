@@ -1,0 +1,20 @@
+{"query": "where is reciprocal rank fusion implemented", "relevant": ["app/retrieval/hybrid_retriever.py"]}
+{"query": "how does the cross-encoder reranker score candidate chunks", "relevant": ["app/retrieval/reranker.py"]}
+{"query": "how is the intent of a user question classified", "relevant": ["app/retrieval/query_analyzer.py"]}
+{"query": "where are citations in the LLM answer verified against retrieved context", "relevant": ["app/generation/guard.py"]}
+{"query": "how are retrieved chunks fitted into the token budget for the prompt", "relevant": ["app/retrieval/context_builder.py"]}
+{"query": "how does graph expansion add neighbouring chunks using callers and callees", "relevant": ["app/retrieval/graph_retriever.py"]}
+{"query": "where is the code relationship graph built from chunks", "relevant": ["app/ingestion/graph_builder.py"]}
+{"query": "how are Python files parsed into functions and classes with the ast module", "relevant": ["app/ingestion/parser.py"]}
+{"query": "how are large files split into overlapping line windows", "relevant": ["app/ingestion/chunker.py"]}
+{"query": "where is the BM25 index built and saved to disk", "relevant": ["app/ingestion/indexer.py"]}
+{"query": "how are embeddings computed for chunks and queries", "relevant": ["app/ingestion/embedder.py"]}
+{"query": "how does the system protect against zip path traversal and zip bombs", "relevant": ["app/ingestion/upload.py"]}
+{"query": "where is the repo_id validated before being used in index file names", "relevant": ["app/utils/validation.py"]}
+{"query": "how are LLM rate limit 429 errors retried with backoff", "relevant": ["app/generation/llm_client.py"]}
+{"query": "where is the system prompt that forces citations and refusal on missing context", "relevant": ["app/generation/prompts.py"]}
+{"query": "how is conversation history stored between questions", "relevant": ["app/generation/memory.py"]}
+{"query": "websocket endpoint that streams tokens to the client", "relevant": ["app/api/routes_query.py"]}
+{"query": "endpoint that clones a github repository and indexes it", "relevant": ["app/api/routes_ingest.py"]}
+{"query": "where are application settings such as chunk size and hybrid alpha defined", "relevant": ["app/config.py"]}
+{"query": "endpoint that returns the code graph for visualisation", "relevant": ["app/api/routes_repo.py"]}

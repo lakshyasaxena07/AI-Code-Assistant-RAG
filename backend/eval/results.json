@@ -1,0 +1,561 @@
+{
+  "meta": {
+    "n_queries": 20,
+    "repo_id": "evalrepo01",
+    "embedding_model": "BAAI/bge-base-en-v1.5",
+    "reranker_model": "BAAI/bge-reranker-base",
+    "device": "cpu",
+    "hybrid_alpha": 0.5,
+    "retrieval_top_k": 15,
+    "rerank_top_k": 8,
+    "rerank_max_candidates": 10
+  },
+  "results": {
+    "bm25": {
+      "recall@1": 0.55,
+      "recall@3": 0.85,
+      "recall@5": 0.85,
+      "mrr": 0.6821428571428572,
+      "context_recall": 0.9,
+      "latency_ms_mean": 4.323485000031724,
+      "latency_ms_p95": 5.988500000057684,
+      "per_query": [
+        {
+          "query": "where is reciprocal rank fusion implemented",
+          "first_rank": 1
+        },
+        {
+          "query": "how does the cross-encoder reranker score candidate chunks",
+          "first_rank": 1
+        },
+        {
+          "query": "how is the intent of a user question classified",
+          "first_rank": 2
+        },
+        {
+          "query": "where are citations in the LLM answer verified against retrieved context",
+          "first_rank": 1
+        },
+        {
+          "query": "how are retrieved chunks fitted into the token budget for the prompt",
+          "first_rank": 2
+        },
+        {
+          "query": "how does graph expansion add neighbouring chunks using callers and callees",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the code relationship graph built from chunks",
+          "first_rank": 3
+        },
+        {
+          "query": "how are Python files parsed into functions and classes with the ast module",
+          "first_rank": 2
+        },
+        {
+          "query": "how are large files split into overlapping line windows",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the BM25 index built and saved to disk",
+          "first_rank": 1
+        },
+        {
+          "query": "how are embeddings computed for chunks and queries",
+          "first_rank": 1
+        },
+        {
+          "query": "how does the system protect against zip path traversal and zip bombs",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the repo_id validated before being used in index file names",
+          "first_rank": null
+        },
+        {
+          "query": "how are LLM rate limit 429 errors retried with backoff",
+          "first_rank": 3
+        },
+        {
+          "query": "where is the system prompt that forces citations and refusal on missing context",
+          "first_rank": 1
+        },
+        {
+          "query": "how is conversation history stored between questions",
+          "first_rank": 3
+        },
+        {
+          "query": "websocket endpoint that streams tokens to the client",
+          "first_rank": 1
+        },
+        {
+          "query": "endpoint that clones a github repository and indexes it",
+          "first_rank": 1
+        },
+        {
+          "query": "where are application settings such as chunk size and hybrid alpha defined",
+          "first_rank": null
+        },
+        {
+          "query": "endpoint that returns the code graph for visualisation",
+          "first_rank": 7
+        }
+      ]
+    },
+    "vector": {
+      "recall@1": 0.8,
+      "recall@3": 0.9,
+      "recall@5": 0.95,
+      "mrr": 0.8625,
+      "context_recall": 0.95,
+      "latency_ms_mean": 130.6246099998134,
+      "latency_ms_p95": 162.83070000008593,
+      "per_query": [
+        {
+          "query": "where is reciprocal rank fusion implemented",
+          "first_rank": 1
+        },
+        {
+          "query": "how does the cross-encoder reranker score candidate chunks",
+          "first_rank": 1
+        },
+        {
+          "query": "how is the intent of a user question classified",
+          "first_rank": 1
+        },
+        {
+          "query": "where are citations in the LLM answer verified against retrieved context",
+          "first_rank": 1
+        },
+        {
+          "query": "how are retrieved chunks fitted into the token budget for the prompt",
+          "first_rank": 1
+        },
+        {
+          "query": "how does graph expansion add neighbouring chunks using callers and callees",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the code relationship graph built from chunks",
+          "first_rank": 1
+        },
+        {
+          "query": "how are Python files parsed into functions and classes with the ast module",
+          "first_rank": 1
+        },
+        {
+          "query": "how are large files split into overlapping line windows",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the BM25 index built and saved to disk",
+          "first_rank": 1
+        },
+        {
+          "query": "how are embeddings computed for chunks and queries",
+          "first_rank": 1
+        },
+        {
+          "query": "how does the system protect against zip path traversal and zip bombs",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the repo_id validated before being used in index file names",
+          "first_rank": 1
+        },
+        {
+          "query": "how are LLM rate limit 429 errors retried with backoff",
+          "first_rank": 4
+        },
+        {
+          "query": "where is the system prompt that forces citations and refusal on missing context",
+          "first_rank": 2
+        },
+        {
+          "query": "how is conversation history stored between questions",
+          "first_rank": 1
+        },
+        {
+          "query": "websocket endpoint that streams tokens to the client",
+          "first_rank": 1
+        },
+        {
+          "query": "endpoint that clones a github repository and indexes it",
+          "first_rank": 2
+        },
+        {
+          "query": "where are application settings such as chunk size and hybrid alpha defined",
+          "first_rank": null
+        },
+        {
+          "query": "endpoint that returns the code graph for visualisation",
+          "first_rank": 1
+        }
+      ]
+    },
+    "hybrid": {
+      "recall@1": 0.65,
+      "recall@3": 0.85,
+      "recall@5": 0.95,
+      "mrr": 0.775,
+      "context_recall": 0.95,
+      "latency_ms_mean": 99.23195999999734,
+      "latency_ms_p95": 119.79789999986679,
+      "per_query": [
+        {
+          "query": "where is reciprocal rank fusion implemented",
+          "first_rank": 1
+        },
+        {
+          "query": "how does the cross-encoder reranker score candidate chunks",
+          "first_rank": 1
+        },
+        {
+          "query": "how is the intent of a user question classified",
+          "first_rank": 2
+        },
+        {
+          "query": "where are citations in the LLM answer verified against retrieved context",
+          "first_rank": 1
+        },
+        {
+          "query": "how are retrieved chunks fitted into the token budget for the prompt",
+          "first_rank": 1
+        },
+        {
+          "query": "how does graph expansion add neighbouring chunks using callers and callees",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the code relationship graph built from chunks",
+          "first_rank": 1
+        },
+        {
+          "query": "how are Python files parsed into functions and classes with the ast module",
+          "first_rank": 2
+        },
+        {
+          "query": "how are large files split into overlapping line windows",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the BM25 index built and saved to disk",
+          "first_rank": 1
+        },
+        {
+          "query": "how are embeddings computed for chunks and queries",
+          "first_rank": 1
+        },
+        {
+          "query": "how does the system protect against zip path traversal and zip bombs",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the repo_id validated before being used in index file names",
+          "first_rank": 4
+        },
+        {
+          "query": "how are LLM rate limit 429 errors retried with backoff",
+          "first_rank": 4
+        },
+        {
+          "query": "where is the system prompt that forces citations and refusal on missing context",
+          "first_rank": 2
+        },
+        {
+          "query": "how is conversation history stored between questions",
+          "first_rank": 1
+        },
+        {
+          "query": "websocket endpoint that streams tokens to the client",
+          "first_rank": 1
+        },
+        {
+          "query": "endpoint that clones a github repository and indexes it",
+          "first_rank": 1
+        },
+        {
+          "query": "where are application settings such as chunk size and hybrid alpha defined",
+          "first_rank": null
+        },
+        {
+          "query": "endpoint that returns the code graph for visualisation",
+          "first_rank": 2
+        }
+      ]
+    },
+    "hybrid_rerank": {
+      "recall@1": 0.85,
+      "recall@3": 0.9,
+      "recall@5": 0.95,
+      "mrr": 0.8766666666666667,
+      "context_recall": 0.95,
+      "latency_ms_mean": 5368.378750000011,
+      "latency_ms_p95": 6085.290299999542,
+      "per_query": [
+        {
+          "query": "where is reciprocal rank fusion implemented",
+          "first_rank": 1
+        },
+        {
+          "query": "how does the cross-encoder reranker score candidate chunks",
+          "first_rank": 1
+        },
+        {
+          "query": "how is the intent of a user question classified",
+          "first_rank": 1
+        },
+        {
+          "query": "where are citations in the LLM answer verified against retrieved context",
+          "first_rank": 1
+        },
+        {
+          "query": "how are retrieved chunks fitted into the token budget for the prompt",
+          "first_rank": 1
+        },
+        {
+          "query": "how does graph expansion add neighbouring chunks using callers and callees",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the code relationship graph built from chunks",
+          "first_rank": 1
+        },
+        {
+          "query": "how are Python files parsed into functions and classes with the ast module",
+          "first_rank": 1
+        },
+        {
+          "query": "how are large files split into overlapping line windows",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the BM25 index built and saved to disk",
+          "first_rank": 1
+        },
+        {
+          "query": "how are embeddings computed for chunks and queries",
+          "first_rank": 1
+        },
+        {
+          "query": "how does the system protect against zip path traversal and zip bombs",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the repo_id validated before being used in index file names",
+          "first_rank": 3
+        },
+        {
+          "query": "how are LLM rate limit 429 errors retried with backoff",
+          "first_rank": 5
+        },
+        {
+          "query": "where is the system prompt that forces citations and refusal on missing context",
+          "first_rank": 1
+        },
+        {
+          "query": "how is conversation history stored between questions",
+          "first_rank": 1
+        },
+        {
+          "query": "websocket endpoint that streams tokens to the client",
+          "first_rank": 1
+        },
+        {
+          "query": "endpoint that clones a github repository and indexes it",
+          "first_rank": 1
+        },
+        {
+          "query": "where are application settings such as chunk size and hybrid alpha defined",
+          "first_rank": null
+        },
+        {
+          "query": "endpoint that returns the code graph for visualisation",
+          "first_rank": 1
+        }
+      ]
+    },
+    "hybrid_rerank_graph": {
+      "recall@1": 0.85,
+      "recall@3": 0.9,
+      "recall@5": 0.95,
+      "mrr": 0.8766666666666667,
+      "context_recall": 0.95,
+      "latency_ms_mean": 5304.62965999991,
+      "latency_ms_p95": 6152.808799999548,
+      "per_query": [
+        {
+          "query": "where is reciprocal rank fusion implemented",
+          "first_rank": 1
+        },
+        {
+          "query": "how does the cross-encoder reranker score candidate chunks",
+          "first_rank": 1
+        },
+        {
+          "query": "how is the intent of a user question classified",
+          "first_rank": 1
+        },
+        {
+          "query": "where are citations in the LLM answer verified against retrieved context",
+          "first_rank": 1
+        },
+        {
+          "query": "how are retrieved chunks fitted into the token budget for the prompt",
+          "first_rank": 1
+        },
+        {
+          "query": "how does graph expansion add neighbouring chunks using callers and callees",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the code relationship graph built from chunks",
+          "first_rank": 1
+        },
+        {
+          "query": "how are Python files parsed into functions and classes with the ast module",
+          "first_rank": 1
+        },
+        {
+          "query": "how are large files split into overlapping line windows",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the BM25 index built and saved to disk",
+          "first_rank": 1
+        },
+        {
+          "query": "how are embeddings computed for chunks and queries",
+          "first_rank": 1
+        },
+        {
+          "query": "how does the system protect against zip path traversal and zip bombs",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the repo_id validated before being used in index file names",
+          "first_rank": 3
+        },
+        {
+          "query": "how are LLM rate limit 429 errors retried with backoff",
+          "first_rank": 5
+        },
+        {
+          "query": "where is the system prompt that forces citations and refusal on missing context",
+          "first_rank": 1
+        },
+        {
+          "query": "how is conversation history stored between questions",
+          "first_rank": 1
+        },
+        {
+          "query": "websocket endpoint that streams tokens to the client",
+          "first_rank": 1
+        },
+        {
+          "query": "endpoint that clones a github repository and indexes it",
+          "first_rank": 1
+        },
+        {
+          "query": "where are application settings such as chunk size and hybrid alpha defined",
+          "first_rank": null
+        },
+        {
+          "query": "endpoint that returns the code graph for visualisation",
+          "first_rank": 1
+        }
+      ]
+    },
+    "full": {
+      "recall@1": 0.85,
+      "recall@3": 0.9,
+      "recall@5": 0.95,
+      "mrr": 0.8766666666666667,
+      "context_recall": 0.95,
+      "latency_ms_mean": 5236.272159999999,
+      "latency_ms_p95": 5754.19359999978,
+      "per_query": [
+        {
+          "query": "where is reciprocal rank fusion implemented",
+          "first_rank": 1
+        },
+        {
+          "query": "how does the cross-encoder reranker score candidate chunks",
+          "first_rank": 1
+        },
+        {
+          "query": "how is the intent of a user question classified",
+          "first_rank": 1
+        },
+        {
+          "query": "where are citations in the LLM answer verified against retrieved context",
+          "first_rank": 1
+        },
+        {
+          "query": "how are retrieved chunks fitted into the token budget for the prompt",
+          "first_rank": 1
+        },
+        {
+          "query": "how does graph expansion add neighbouring chunks using callers and callees",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the code relationship graph built from chunks",
+          "first_rank": 1
+        },
+        {
+          "query": "how are Python files parsed into functions and classes with the ast module",
+          "first_rank": 1
+        },
+        {
+          "query": "how are large files split into overlapping line windows",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the BM25 index built and saved to disk",
+          "first_rank": 1
+        },
+        {
+          "query": "how are embeddings computed for chunks and queries",
+          "first_rank": 1
+        },
+        {
+          "query": "how does the system protect against zip path traversal and zip bombs",
+          "first_rank": 1
+        },
+        {
+          "query": "where is the repo_id validated before being used in index file names",
+          "first_rank": 3
+        },
+        {
+          "query": "how are LLM rate limit 429 errors retried with backoff",
+          "first_rank": 5
+        },
+        {
+          "query": "where is the system prompt that forces citations and refusal on missing context",
+          "first_rank": 1
+        },
+        {
+          "query": "how is conversation history stored between questions",
+          "first_rank": 1
+        },
+        {
+          "query": "websocket endpoint that streams tokens to the client",
+          "first_rank": 1
+        },
+        {
+          "query": "endpoint that clones a github repository and indexes it",
+          "first_rank": 1
+        },
+        {
+          "query": "where are application settings such as chunk size and hybrid alpha defined",
+          "first_rank": null
+        },
+        {
+          "query": "endpoint that returns the code graph for visualisation",
+          "first_rank": 1
+        }
+      ]
+    }
+  }
+}

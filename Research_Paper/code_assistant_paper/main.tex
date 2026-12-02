@@ -1,0 +1,218 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,calc}
+
+% Placeholder for numbers that must come from eval/run_eval.py output.
+\newcommand{\tbd}[1][--]{\textcolor{red}{\textbf{[#1]}}}
+
+\setlength{\textfloatsep}{5pt plus 1.0pt minus 1.0pt}
+\setlength{\floatsep}{4pt plus 1.0pt minus 1.0pt}
+\setlength{\intextsep}{5pt plus 1.0pt minus 1.0pt}
+\setlength{\abovecaptionskip}{4pt plus 1.0pt minus 1.0pt}
+
+\begin{document}
+
+\title{A Grounded Repository-Level Code Assistant Using Hybrid Retrieval, Cross-Encoder Reranking and Code-Graph Expansion}
+
+\author{
+\IEEEauthorblockN{[Author Name(s) -- REQUIRES AUTHOR INPUT]}
+\IEEEauthorblockA{\textit{[Department / Organization -- REQUIRES AUTHOR INPUT]} \\
+\textit{[Institution / University -- REQUIRES AUTHOR INPUT]}\\
+\textit{City, Country -- REQUIRES AUTHOR INPUT}\\
+Email -- REQUIRES AUTHOR INPUT}
+}
+
+\maketitle
+
+\begin{abstract}
+Developers who join an unfamiliar codebase spend much of their time locating and understanding code, and general-purpose language models answer repository questions poorly because they cannot see the repository and tend to invent file and function names. This paper presents a retrieval-augmented code assistant that answers natural-language questions about a user-supplied repository (ZIP upload or GitHub URL) with line-level citations. The system chunks source files along function and class boundaries, indexes each chunk with both a BM25 lexical index and dense embeddings, and builds a call and import graph of the repository. At query time it classifies the question intent, rewrites the query, fuses lexical and dense rankings with reciprocal rank fusion, reranks candidates with a cross-encoder, expands the result along the code graph, and packs the chunks into a bounded prompt. A post-generation guard checks that every cited file appears in the retrieved context. The service is deployed as a FastAPI backend with a WebSocket token stream and a Streamlit front end, and supports Gemini, Groq, OpenAI and Anthropic models. We evaluate retrieval on 20 hand-labelled questions over the system's own backend (38 files, 240 chunks) and compare BM25, dense, hybrid, reranked and graph-expanded variants. Adding the cross-encoder gives the best ranking (Recall@1 0.85, MRR 0.877), but dense retrieval alone is close (Recall@1 0.80, MRR 0.863) at about one fortieth of the CPU latency (131~ms against 5.4~s), and plain BM25+dense fusion scores below dense alone (MRR 0.775). Graph expansion and query rewriting show no measurable effect on this small set. We also state the limits of the prototype, including Python-only AST chunking, a name-based call graph and a small, self-labelled evaluation.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Retrieval-augmented generation, code search, repository question answering, hybrid retrieval, code graph, hallucination mitigation.
+\end{IEEEkeywords}
+
+%-------------------------------------------------
+\section{Introduction}
+
+Understanding an unfamiliar repository is a retrieval problem before it is a generation problem: the answer to ``where is authentication handled?'' is spread over a few functions in a few files, and a model that has not seen those files cannot answer reliably. General-purpose language models given only the question tend to produce plausible but unverifiable answers, including names of files and functions that do not exist~\cite{ji2022hallucination}. Retrieval-augmented generation (RAG)~\cite{lewis2020rag,gao2023ragsurvey} addresses this by placing retrieved evidence in the prompt, but applying it to source code raises problems that prose corpora do not have.
+
+Code differs from prose in three ways that matter for retrieval. First, the natural unit of meaning is a function or class, and fixed-size text splitting cuts across these units; structure-aware chunking improves retrieval over line-based splitting~\cite{zhang2025cast}. Second, queries mix natural language (``how are retries handled'') with exact identifiers (\texttt{verify\_response}), so neither lexical nor dense retrieval alone is sufficient. Third, relevant code is often connected by calls and imports rather than by textual similarity, so a graph over the repository can recover context that similarity search misses~\cite{liu2024graphcoder}. Existing repository-level work focuses mainly on code completion~\cite{zhang2023repocoder,liu2024graphcoder} or benchmarks code generation~\cite{wang2025coderagbench}; there is less published guidance on an end-to-end question-answering assistant that a user can point at an arbitrary repository.
+
+This paper describes such a system and reports how each retrieval component contributes. Our contributions are:
+\begin{itemize}
+    \item An end-to-end, deployable repository question-answering pipeline that combines structure-aware chunking, BM25 plus dense retrieval with reciprocal rank fusion (RRF), cross-encoder reranking, intent-dependent code-graph expansion, and token-budgeted context packing.
+    \item A lightweight citation guard that checks every \texttt{[file:start-end]} citation in an answer against the files actually retrieved, and returns a confidence report with the response.
+    \item A component ablation on a labelled question set (Section~\ref{sec:eval}) and an explicit account of the prototype's limitations (Section~\ref{sec:limits}).
+\end{itemize}
+We do not claim a new retrieval model. The system composes published components; the contribution is the integration, the engineering needed to run it on arbitrary repositories, and the measured effect of each stage.
+
+%-------------------------------------------------
+\section{Related Work}
+
+\textbf{Retrieval-augmented generation.}
+RAG conditions a generator on documents fetched by a retriever~\cite{lewis2020rag}, and surveys organise systems into naive, advanced and modular pipelines~\cite{gao2023ragsurvey}. Dense dual-encoder retrievers~\cite{karpukhin2020dpr,reimers2019sbert} capture semantic similarity, while BM25~\cite{robertson2009bm25} remains strong for exact term matches. Fusing several rankings with RRF~\cite{cormack2009rrf} is a simple, score-free way to combine them. A cross-encoder that reads the query and a candidate together~\cite{nogueira2019rerank} is a standard second stage that trades speed for precision. Our pipeline follows this advanced-RAG pattern.
+
+\textbf{Retrieval for code.}
+RepoCoder~\cite{zhang2023repocoder} iterates retrieval and generation for repository-level completion. GraphCoder~\cite{liu2024graphcoder} retrieves with a code context graph built from control-flow and dependence information. CodeRAG-Bench~\cite{wang2025coderagbench} shows that retrieval helps code generation but that retrievers often fail to fetch useful context. cAST~\cite{zhang2025cast} reports that AST-based chunking improves retrieval and downstream generation over line-based chunking. These works target completion or generation; our system targets conversational question answering over a repository and exposes its retrieval evidence to the user.
+
+\textbf{Hallucination and grounding.}
+Hallucination is generated content that is unfaithful to the source~\cite{ji2022hallucination}. Our guard is a narrow, inexpensive check on one symptom: citations that point outside the retrieved evidence.
+
+%-------------------------------------------------
+\section{System Design}
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  node distance=5mm,
+  box/.style={draw, rounded corners, align=center, minimum height=9mm, minimum width=19mm, font=\scriptsize, fill=blue!6},
+  store/.style={draw, align=center, minimum height=9mm, font=\scriptsize, fill=orange!12},
+  arr/.style={-{Stealth[length=1.8mm]}, thick}]
+  % ingestion
+  \node[box] (up) {ZIP / GitHub\\upload};
+  \node[box, right=of up] (ch) {Chunker\\(AST / windows)};
+  \node[box, right=of ch] (gb) {Code graph\\builder};
+  \node[box, right=of gb] (emb) {Embedder\\+ BM25};
+  \node[store, right=of emb] (idx) {Index on disk\\vectors, BM25, graph};
+  \draw[arr] (up)--(ch); \draw[arr] (ch)--(gb); \draw[arr] (gb)--(emb); \draw[arr] (emb)--(idx);
+  % query
+  \node[box, below=10mm of up] (q) {Question};
+  \node[box, right=of q] (ia) {Intent +\\rewrite};
+  \node[box, right=of ia] (hy) {Hybrid\\BM25+dense\\(RRF)};
+  \node[box, right=of hy] (rr) {Cross-encoder\\rerank};
+  \node[box, right=of rr] (ge) {Graph\\expansion};
+  \node[box, right=of ge] (cb) {Context\\builder};
+  \node[box, right=of cb] (llm) {LLM\\(streamed)};
+  \node[box, right=of llm] (gd) {Citation\\guard};
+  \draw[arr] (q)--(ia); \draw[arr] (ia)--(hy); \draw[arr] (hy)--(rr); \draw[arr] (rr)--(ge);
+  \draw[arr] (ge)--(cb); \draw[arr] (cb)--(llm); \draw[arr] (llm)--(gd);
+  \draw[arr, dashed] (idx.south) |- ($(hy.north)+(0,3mm)$) -- (hy.north);
+  \node[above=1mm of up, font=\scriptsize\bfseries] {Ingestion (offline)};
+  \node[above=1mm of q, font=\scriptsize\bfseries] {Query (online)};
+\end{tikzpicture}}
+\caption{System overview. Ingestion and querying communicate only through the stored index, code graph and chunk metadata.}
+\label{fig:pipeline}
+\end{figure*}
+
+Figure~\ref{fig:pipeline} shows the pipeline. Ingestion and querying are deliberately decoupled: they share only the persisted index, the code graph and the chunk metadata (file path, name, type, line range, language).
+
+\subsection{Ingestion and Chunking}
+Supported source and text files (32 extensions) are collected from the repository; build and dependency directories are skipped and files above 500~KB are ignored. ZIP uploads are checked for path traversal and size (at most 20{,}000 entries and 500~MB uncompressed), and the repository identifier is validated because it is used in index file names.
+
+Python files are parsed with the standard-library \texttt{ast} module. Each function and method becomes a chunk, each class yields a summary chunk (signature, docstring, method signatures) plus one chunk per method, and each file yields a module-summary chunk (docstring, up to 15 imports, class and function list). Every chunk carries its docstring, signature and the (deduplicated, capped at 20) call names found in its body. Files in other languages, Python files that fail to parse, and non-code files fall back to overlapping line windows of about $\texttt{max\_chunk\_tokens}=512$ tokens (estimated at four characters per token) with an 8-line overlap, so line numbers in citations stay exact. A tree-sitter path exists in the code for other languages but is disabled in the current deployment (Section~\ref{sec:limits}).
+
+\subsection{Code Graph}
+A directed graph is built with NetworkX. Nodes are files, classes and functions; edges are \emph{contains}, \emph{calls} and \emph{imports}. Call edges link a chunk to every chunk whose name equals the last component of a recorded call target, which is a heuristic that over-links when names collide.
+
+\subsection{Indexing}
+Each chunk is embedded as a metadata prefix (language, type, path, name, docstring, signature) followed by its content, using \texttt{BAAI/bge-base-en-v1.5}~\cite{xiao2024cpack}. Embeddings are stored in a pickle file and searched by exact cosine similarity in memory with PyTorch; a vector database is not used. In parallel, a BM25 index~\cite{robertson2009bm25} is built over identifier-aware tokens (camelCase and snake\_case split, lowercased). Index files are written atomically.
+
+\subsection{Query Analysis}
+A keyword classifier assigns one of six intents (explain, find, debug, trace, architecture, general) using whole-word matches. The intent selects a candidate multiplier (1.0--2.0) and a graph depth (0--2 hops). The query is then rewritten by prepending a conversation summary, repeating extracted identifiers once so that BM25 weights them, and adding intent-specific cue words.
+
+\subsection{Hybrid Retrieval and Reranking}
+BM25 and dense search each return $3k$ candidates for a target of $k=15$ (scaled by the intent multiplier). Rankings are fused with weighted RRF~\cite{cormack2009rrf}:
+\begin{equation}
+s(d) = \frac{1-\alpha}{60 + r_{\text{bm25}}(d)} + \frac{\alpha}{60 + r_{\text{vec}}(d)},
+\end{equation}
+where ranks are zero-based, a term is dropped if $d$ is absent from that ranking, and $\alpha=0.5$ by default. The top $k$ fused candidates go to the cross-encoder \texttt{bge-reranker-base}; only the first 10 are scored, each truncated to 1000 characters, and the best 8 are kept. The reranker can be disabled by configuration for CPU-limited deployments, in which case the fused order is used.
+
+\subsection{Graph Expansion and Context Packing}
+Reranked chunks are mapped to graph nodes, and a breadth-first walk over callers and callees up to the intent-specific depth adds neighbouring chunks, which are placed after the reranked chunks. The context builder removes duplicates (same file, line range and content), orders primary chunks by rerank score, and appends chunks formatted as \texttt{[path:start-end] (type: name)} until a budget of 6000 tokens (again estimated at four characters per token) is reached. A chunk that does not fit is skipped so smaller ones can still be used.
+
+\subsection{Generation and Citation Guard}
+The system prompt instructs the model to use only the provided context, cite each reference as \texttt{[file:start-end]}, and say so when the context is insufficient. An intent-specific instruction is appended to the user prompt. Responses are produced by Gemini, Groq, OpenAI or Anthropic models behind a common interface with bounded retries and error sanitisation, and are streamed to the client over a WebSocket. After generation, the guard extracts all citations and marks one as verified if its file path matches a file in the used chunks. The report contains the counts, the unverified citations and a confidence equal to the verified fraction (0.7 when there are no citations). The guard does \emph{not} check line ranges or whether the claim about the cited code is true.
+
+%-------------------------------------------------
+\section{Evaluation}
+\label{sec:eval}
+
+\subsection{Setup}
+\textbf{Corpus.} We index a snapshot of the system's own \texttt{backend/} directory (application code and tests; the evaluation files themselves are excluded so the questions cannot leak into the index): 38 files, 240 chunks, of which 237 are Python. This is a self-evaluation on a small repository, not a general benchmark.\\
+\textbf{Questions.} The authors wrote 20 natural-language questions, each with the single file that contains the answer, covering retrieval, ingestion, generation, safety and API topics (\texttt{backend/eval/queries.jsonl}). Relevance is file-level: a retrieved chunk is relevant if its file is the labelled file. The labels were written from reading the code, before the evaluation was run, and were not changed afterwards.\\
+\textbf{Configurations.} (1) BM25 only; (2) dense only; (3) hybrid RRF; (4) hybrid + reranker; (5) hybrid + reranker + graph expansion; (6) the full production path, which adds intent classification and query rewriting. All use the same code as the service.\\
+\textbf{Metrics.} Recall@$k$ for $k\in\{1,3,5\}$ (a relevant file appears in the top $k$ chunks), mean reciprocal rank (MRR), context recall (a relevant file is in the final packed context), and mean and 95th-percentile retrieval latency per question after two warm-up queries.\\
+\textbf{Environment.} AMD Ryzen 5 5600H (6 cores, 12 threads), 7.3~GB RAM, Windows~11, no GPU (\texttt{embedding\_device=cpu}); Python 3.11.9, PyTorch 2.13.0 (CPU), sentence-transformers 6.2.0, NetworkX 3.6.1, rank-bm25 0.2.2. Each configuration was run once over the 20 questions, so no variance estimate is available.
+
+\subsection{Retrieval Results}
+
+\begin{table}[t]
+\centering
+\caption{Retrieval ablation on 20 questions (single run). R@$k$: labelled file in top $k$ chunks; Ctx: labelled file in the packed context.}
+\label{tab:ablation}
+\small
+\begin{tabular}{lccccc}
+\toprule
+Configuration & R@1 & R@3 & R@5 & MRR & Ctx \\
+\midrule
+BM25 only            & 0.55 & 0.85 & 0.85 & 0.682 & 0.90 \\
+Dense only           & 0.80 & 0.90 & 0.95 & 0.863 & 0.95 \\
+Hybrid (RRF)         & 0.65 & 0.85 & 0.95 & 0.775 & 0.95 \\
+\;+ rerank           & \textbf{0.85} & \textbf{0.90} & 0.95 & \textbf{0.877} & 0.95 \\
+\;+ graph            & \textbf{0.85} & \textbf{0.90} & 0.95 & \textbf{0.877} & 0.95 \\
+Full pipeline        & \textbf{0.85} & \textbf{0.90} & 0.95 & \textbf{0.877} & 0.95 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:ablation} supports four observations. First, dense retrieval is clearly stronger than BM25 on these natural-language questions (MRR 0.863 against 0.682), and BM25 never returned the labelled file for two questions. Second, fusing the two with RRF at $\alpha=0.5$ \emph{lowered} Recall@1 and MRR relative to dense alone (0.65 and 0.775 against 0.80 and 0.863), although it matched dense on Recall@5; in this set the lexical ranking sometimes promotes a wrong file to the top. Third, the cross-encoder gives the best ranking: it lifts hybrid Recall@1 from 0.65 to 0.85 and MRR from 0.775 to 0.877, but the gain over dense-only is small (0.80 to 0.85 Recall@1; 0.863 to 0.877 MRR), a difference of one question out of 20 at rank 1. Fourth, graph expansion and the full pipeline's intent routing and query rewriting leave every metric unchanged. For graph expansion this is expected from the design, since neighbours are appended after the ranked chunks and cannot alter ranking metrics, and context recall did not change either, so this question set cannot show whether graph context helps answers. One question (where settings are defined, \texttt{config.py}) was missed by every configuration; we did not investigate the cause. With only 240 chunks, Recall@5 is close to saturation (0.95 for all but BM25), and with 20 questions a single question moves a metric by 0.05, so differences of that size should not be treated as significant.
+
+\subsection{Latency}
+
+\begin{table}[t]
+\centering
+\caption{Retrieval latency per question on CPU (ms), excluding LLM generation.}
+\label{tab:latency}
+\small
+\begin{tabular}{lcc}
+\toprule
+Configuration & Mean & P95 \\
+\midrule
+BM25 only     & 4    & 6 \\
+Dense only    & 131  & 163 \\
+Hybrid (RRF)  & 99   & 120 \\
+\;+ rerank    & 5368 & 6085 \\
+\;+ graph     & 5305 & 6153 \\
+Full pipeline & 5236 & 5754 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:latency} shows that the cross-encoder dominates retrieval cost: it raises the mean from 99~ms to about 5.4~s on a CPU, while graph expansion adds no measurable time. Dense-only appearing slower than hybrid, which also runs dense search, shows that differences of tens of milliseconds are within run-to-run noise (single run, no repeats) and should not be interpreted. Generation latency depends on the external LLM provider and was not measured. Given that dense-only reaches nearly the same ranking at 131~ms, the reranker is a quality/latency trade-off that the configuration flag \texttt{enable\_reranker} lets a deployment choose; on this evidence, a CPU-only deployment with a small repository can reasonably disable it.
+
+\subsection{Software Quality}
+The backend has 52 automated test functions (61 test cases with parametrisation) that cover repository-id and URL validation, ZIP traversal and size limits, graph-hop handling, context deduplication and truncation, fusion metadata merging, intent word-boundary matching, conversation-store bounds, WebSocket malformed input, HTTP error codes, and LLM-provider error handling with the provider mocked. All 61 cases passed in a fresh run (pytest, 4.7~s). These tests check behaviour, not answer quality.
+
+%-------------------------------------------------
+\section{Limitations}
+\label{sec:limits}
+
+\textbf{Evaluation scope.} The question set is small (20), written by the system's authors, run once on the system's own 38-file backend, and uses file-level relevance with one labelled file per question; it measures retrieval, not answer correctness. The index includes the repository's test files, which can act as distractors. The set cannot show a benefit from graph expansion or query rewriting, so the paper makes no claim about either. We did not run a user study or score generated answers for faithfulness, so we make no claim about hallucination reduction beyond the citation check.
+
+\textbf{Chunking.} True AST chunking is implemented only for Python. The tree-sitter dependency is disabled in the current requirements, so other languages use the line-window fallback, which is the naive splitting that structure-aware chunking is meant to avoid.
+
+\textbf{Graph.} Call edges are matched by name, not by resolved symbol, so common names create false edges; import matching is also a path heuristic.
+
+\textbf{Intent and rewriting.} Intent is a keyword match, not a learned classifier, and rewriting is rule-based.
+
+\textbf{Guard.} Verification is file-level only; a citation with a correct file but wrong lines, or a correct citation attached to a false statement, passes.
+
+\textbf{Scalability and state.} Vectors are searched exhaustively in memory and loaded from pickle files (which should only be read from trusted storage). Conversation memory is in-process and lost on restart. Changing the chunking or the embedding model requires re-ingesting every repository.
+
+%-------------------------------------------------
+\section{Conclusion}
+
+We described a repository-level code assistant that grounds answers in retrieved, line-addressed chunks using BM25 and dense retrieval fused by RRF, cross-encoder reranking, code-graph expansion and a citation guard. On a 20-question self-evaluation, the cross-encoder gave the best ranking (MRR 0.877), dense retrieval alone came close (0.863) at a fraction of the CPU latency, and BM25--dense fusion with equal weights did not beat dense alone, so the fusion weight $\alpha$ deserves tuning per repository. The evidence is too small to support claims about graph expansion or answer quality. Next steps are enabling structure-aware chunking for more languages, resolving call targets instead of matching names, extending the guard to line ranges and claim-level faithfulness, and evaluating answer quality on public repository-level benchmarks~\cite{wang2025coderagbench}.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
